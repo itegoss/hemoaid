@@ -130,6 +130,12 @@ WHATSAPP_TEMPLATES = {
         ),
         "variables": ["Requester's Name", "Blood Request ID"],
     },
+    "otp": {
+        "name": "otp",
+        "description": "Triggered when user requests OTP for mobile number login",
+        "template": "{{1}} is your verification code. For your security, do not share this code.",
+        "variables": ["OTP Code"],
+    },
     "login_otp": {
         "name": "login_otp",
         "description": "Triggered when user requests OTP for mobile number login",
@@ -975,34 +981,140 @@ def send_blood_request_notification(blood_request, status=None, force=False):
 # ------------------------------------------------------------------------------
 # 12. LOGIN OTP VIA WHATSAPP
 # ------------------------------------------------------------------------------
-def send_login_otp_whatsapp(phone_number, otp, user=None, force=True):
+def send_login_otp_whatsapp(phone=None, otp=None, user=None, force=True, **kwargs):
     """
-    Sends a 6-digit secure login OTP to the user's WhatsApp number using the
-    project's existing 11za WhatsApp API integration.
+    Sends a dynamically generated secure login OTP to the user's WhatsApp number
+    using the dedicated 'otp' WhatsApp message template.
 
-    Template: login_otp (or WHATSAPP_OTP_TEMPLATE_NAME / utility_dear_284305)
-    Variables:
-      {{1}} = Requester / User Name
-      {{2}} = 6-digit OTP code
-      {{3}} = "login OTP"
-      {{4}} = "valid for 5 minutes"
-      {{5}} = "Sick Bed Services"
+    Template Name: otp
+    Template Message: {{1}} is your verification code. For your security, do not share this code.
+    Template Variable:
+      {{1}} = Dynamically generated login OTP code
+
+    This independent function uses the existing WhatsApp API configuration (11za API)
+    and credentials, following the provider payload structure and authentication method
+    without altering any existing working message-sending functions.
     """
+    phone_number = phone or kwargs.get("phone_number")
+    if not phone_number:
+        logger.warning("[whatsapp warning] Missing phone number for login OTP")
+        return {"success": False, "error": "Missing phone number"}
+
+    if not otp:
+        logger.warning("[whatsapp warning] Missing OTP code for login OTP")
+        return {"success": False, "error": "Missing OTP code"}
+
+    formatted_phone = validate_and_format_phone(phone_number)
+    if not formatted_phone:
+        logger.warning(f"[whatsapp warning] Invalid phone number: {phone_number}")
+        return {"success": False, "error": f"Invalid phone number: {phone_number}"}
+
+    event_key = f"otp:{formatted_phone}:{int(timezone.now().timestamp() // 60)}"
+    if event_key and not force and is_duplicate_notification(event_key):
+        logger.info(f"[whatsapp dedup] Skipping duplicate OTP for event_key: {event_key}")
+        return {
+            "success": True,
+            "duplicate": True,
+            "message": "Duplicate skipped",
+        }
+
+    config = get_whatsapp_config()
+    auth_token = config.get("access_token")
+    api_url = config.get("api_url") or "https://api.11za.in/apis/template/sendTemplate"
+    origin_website = config.get("origin_website") or "https://www.itegoss.in/"
+    button_value = config.get("button_value") or "https://www.itegoss.in/"
+
+    if not auth_token:
+        logger.error("[whatsapp error] WHATSAPP_ACCESS_TOKEN is missing")
+        return {"success": False, "error": "WHATSAPP_ACCESS_TOKEN is missing"}
+
     name = "Customer"
     if user:
-        name = user.get_full_name() or user.username or "Customer"
+        name = getattr(user, "get_full_name", lambda: "")() or getattr(user, "username", "") or "Customer"
 
-    # Per-minute event key with force=True ensures delivery without duplicate rejection
-    event_key = f"login_otp:{phone_number}:{int(timezone.now().timestamp() // 60)}"
+    # Template Name: otp
+    # Provider payload structure for 11za WhatsApp API
+    # Template variable mapping: {{1}} = Dynamically generated login OTP code
+    payload = {
+        "authToken": auth_token,
+        "name": str(name),
+        "sendto": formatted_phone,
+        "originWebsite": origin_website,
+        "templateName": "otp",
+        "language": "en",
+        "buttonValue": button_value,
+        "headerdata": "",
+        "myfile": "",
+        "myfileName": "",
+        "data": [str(otp)],
+        "tags": "login_otp",
+    }
 
-    return send_whatsapp_template(
-        phone_number=phone_number,
-        template_name="login_otp",
-        variables=[name, str(otp), "login OTP", "valid for 5 minutes", "Sick Bed Services"],
-        event_key=event_key,
-        user=user,
-        force=force,
-    )
+    print(f"[DEBUG WA] Sending login OTP | To={formatted_phone} | Template=otp | API={api_url}")
+
+    try:
+        response = requests.post(
+            api_url,
+            json=payload,
+            timeout=15,
+        )
+
+        try:
+            res_json = response.json()
+        except Exception:
+            res_json = {"raw": response.text}
+
+        if 200 <= response.status_code < 300:
+            message_id = None
+            if isinstance(res_json, dict):
+                message_id = (
+                    res_json.get("messageId")
+                    or res_json.get("message_id")
+                    or res_json.get("id")
+                )
+
+            logger.info(
+                f"[whatsapp otp sent] To: {formatted_phone} "
+                f"Template: otp Response: {res_json}"
+            )
+
+            record_notification_audit(
+                formatted_phone,
+                "otp",
+                [str(otp)],
+                event_key=event_key,
+                message_id=message_id,
+                user=user,
+                status="SENT",
+            )
+
+            return {
+                "success": True,
+                "message_id": message_id,
+                "response": res_json,
+            }
+
+        logger.error(
+            f"[whatsapp otp error] status={response.status_code} body={response.text}"
+        )
+
+        record_notification_audit(
+            formatted_phone,
+            "otp",
+            [str(otp)],
+            event_key=event_key,
+            user=user,
+            status=f"FAILED_{response.status_code}",
+        )
+
+        return {
+            "success": False,
+            "error": f"11za API error {response.status_code}: {response.text}",
+        }
+
+    except requests.RequestException as ex:
+        logger.error(f"[whatsapp otp request exception] {ex}")
+        return {"success": False, "error": str(ex)}
 
 
 # ==============================================================================

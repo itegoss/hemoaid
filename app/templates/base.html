@@ -307,6 +307,9 @@
       border-radius: 999px;
       padding: 4px 12px;
       white-space: nowrap;
+      max-width: 220px;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
 
     .notification-bell {
@@ -739,7 +742,7 @@
       }
     }
 
-    @media (min-width: 1161px) and (max-width: 1280px) {
+    @media (min-width: 1161px) and (max-width: 1340px) {
 
       .nav-links a,
       .nav-links button.nav-btn,
@@ -1483,8 +1486,7 @@
             class="fas fa-cart-plus"></i></a>
         <span class="welcome-chip"
           style="display:inline-flex; align-items:center; gap:6px; background:rgba(197,155,39,0.22); border:1px solid rgba(197,155,39,0.5); color:#ffffff; font-weight:700; font-size:0.9rem; padding:6px 14px; border-radius:20px;"><i
-            class="fas fa-user-circle" style="font-size:1.05rem; color:#F5D77F;"></i> {{
-          user.get_full_name|default:user.username }}</span>
+            class="fas fa-user-circle" style="font-size:1.05rem; color:#F5D77F;"></i> {{ user.get_full_name|default:user.username }}</span>
         {% if rbac_any_permission %}
         <div class="notif-wrapper">
           <div class="notification-bell" id="notificationBellAdmin" role="button" tabindex="0" aria-haspopup="true"
@@ -1677,18 +1679,15 @@
         {% if rbac_manage_roles %}
         <a href="{% url 'roles' %}">Roles</a>
         {% endif %}
-        {% if user.is_authenticated %}
-        <a href="{% url 'cart' %}" class="nav-cart-btn" title="Cart"><i class="fas fa-cart-plus"></i></a>
-        {% endif %}
       </div>
 
       <!-- Desktop Right Auth -->
       <div class="nav-right desktop-only">
         {% if user.is_authenticated %}
+        <a href="{% url 'cart' %}" class="nav-cart-btn" title="Cart"><i class="fas fa-cart-plus"></i></a>
         <span class="welcome-chip"
           style="display:inline-flex; align-items:center; gap:6px; background:rgba(197,155,39,0.22); border:1px solid rgba(197,155,39,0.5); color:#ffffff; font-weight:700; font-size:0.9rem; padding:6px 14px; border-radius:20px;"><i
-            class="fas fa-user-circle" style="font-size:1.05rem; color:#F5D77F;"></i> {{
-          user.get_full_name|default:user.username }}</span>
+            class="fas fa-user-circle" style="font-size:1.05rem; color:#F5D77F;"></i> {{ user.get_full_name|default:user.username }}</span>
         {% if rbac_any_permission %}
         <div class="notif-wrapper">
           <div class="notification-bell" id="notificationBell" role="button" tabindex="0" aria-haspopup="true"
@@ -1761,8 +1760,7 @@
             {% if rbac_any_permission %}
             <a href="{% url 'admin_notifications' %}" class="mobile-cart-link" title="Notifications">
               <i class="fas fa-bell"></i>
-              {% if unread_notification_count > 0 %}<span style="font-size:0.75rem;font-weight:800;margin-left:4px;">({{
-                unread_notification_count }})</span>{% endif %}
+              {% if unread_notification_count > 0 %}<span style="font-size:0.75rem;font-weight:800;margin-left:4px;">({{ unread_notification_count }})</span>{% endif %}
             </a>
             {% endif %}
           </div>
@@ -1843,8 +1841,7 @@
         {% else %}
         <i class="fas fa-info-circle fs-5" style="color: #0284c7; flex-shrink: 0;"></i>
         {% endif %}
-        <span style="font-weight: 600; font-size: 0.95rem; line-height: 1.4; word-break: break-word;">{{ message
-          }}</span>
+        <span style="font-weight: 600; font-size: 0.95rem; line-height: 1.4; word-break: break-word;">{{ message }}</span>
       </div>
       <button type="button" class="btn-close-alert ms-3" aria-label="Close" title="Dismiss">
         <i class="fas fa-times"></i>
