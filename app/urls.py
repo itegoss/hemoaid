@@ -59,6 +59,7 @@ urlpatterns = [
     path("extend-return/<str:order_id>/", views.extend_return_date, name="extend_return_date"),
     path("return-item/<int:cart_item_id>/", views.return_cart_item, name="return_cart_item"),
     path("return-receipt/<str:order_id>/",views.return_receipt,name="return_receipt"),
+    path("resend-receipt/<str:order_id>/", views.resend_receipt_whatsapp, name="resend_receipt_whatsapp"),
     path("notifications/", views.admin_notifications, name="admin_notifications"),
     path("notifications/mark-read/<int:notification_id>/", views.mark_notification_read, name="mark_notification_read"),
     path("notifications/mark-all-read/", views.mark_all_notifications_read, name="mark_all_notifications_read"),

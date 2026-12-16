@@ -5,6 +5,7 @@ from functools import wraps
 from io import BytesIO
 import os
 import re
+import json
 import uuid
 import random
 from django.conf import settings
@@ -3148,6 +3149,69 @@ def return_receipt(request, order_id):
     }
 
     return render(request, "return_receipt.html", context)
+
+
+@login_required
+def resend_receipt_whatsapp(request, order_id):
+    """
+    Resends the booking or return receipt PDF to the customer on WhatsApp.
+    """
+    if request.method != "POST":
+        return JsonResponse({"success": False, "error": "Method not allowed"}, status=405)
+
+    receipt_type = None
+    if request.content_type == "application/json" and request.body:
+        try:
+            data = json.loads(request.body.decode("utf-8"))
+            receipt_type = data.get("receipt_type")
+        except (ValueError, UnicodeDecodeError):
+            return JsonResponse({"success": False, "error": "Invalid JSON payload"}, status=400)
+    else:
+        receipt_type = request.POST.get("receipt_type")
+
+    receipt_type = (receipt_type or "return").strip().lower()
+    if receipt_type not in ("booking", "return"):
+        return JsonResponse({"success": False, "error": "Invalid receipt type"}, status=400)
+
+    rentals = History.objects.filter(order_id=order_id).select_related("user", "rental_item")
+    if not user_has_any_permission(request.user):
+        rentals = rentals.filter(user_id=request.user.id)
+
+    if receipt_type == "return":
+        rentals = rentals.filter(is_returned=True)
+
+    if not rentals.exists():
+        return JsonResponse({"success": False, "error": "Receipt not found for this order."}, status=404)
+
+    rental = rentals.filter(receipts__receipt_type=receipt_type).first() or rentals.first()
+
+    host = request.get_host().split(":")[0].lower()
+    media_base_url = None
+    if host not in ("localhost", "127.0.0.1", "testserver"):
+        media_base_url = request.build_absolute_uri("/").rstrip("/")
+
+    if receipt_type == "return":
+        result = send_return_receipt_whatsapp(rental, force=True, media_base_url=media_base_url)
+        label = "Return receipt"
+    else:
+        result = send_booking_receipt_whatsapp(rental, force=True, media_base_url=media_base_url)
+        label = "Booking receipt"
+
+    if result.get("success"):
+        if result.get("simulated"):
+            msg = f"{label} WhatsApp dispatch simulated (WhatsApp access token not configured)."
+        else:
+            msg = f"{label} resent on WhatsApp successfully!"
+        return JsonResponse({
+            "success": True,
+            "simulated": bool(result.get("simulated")),
+            "message": msg,
+        })
+
+    return JsonResponse({
+        "success": False,
+        "error": result.get("error") or f"Failed to resend {label.lower()} on WhatsApp.",
+    }, status=400)
 
 
 def send_submission_email(subject, details_dict, attachment=None):

@@ -1,6 +1,10 @@
+import logging
 from storages.backends.gcloud import GoogleCloudStorage
 from django.core.files.storage import FileSystemStorage
 from google.auth.exceptions import DefaultCredentialsError
+
+logger = logging.getLogger(__name__)
+
 
 class CustomGoogleCloudStorage(GoogleCloudStorage):
     def url(self, name):
@@ -13,7 +17,8 @@ class CustomGoogleCloudStorage(GoogleCloudStorage):
     def _save(self, name, content):
         try:
             return super()._save(name, content)
-        except Exception:
+        except Exception as e:
             # If GCS credentials are missing on local dev, fallback to local FileSystemStorage
+            logger.warning(f"[storage] GCS upload failed for {name}, falling back to local FileSystemStorage: {e}")
             fs = FileSystemStorage()
             return fs._save(name, content)
