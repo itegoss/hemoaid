@@ -231,6 +231,46 @@ class WhatsAppReceiptNotificationTests(TestCase):
             ret_receipt = self.rental.receipts.filter(receipt_type="return").first()
             self.assertIn("Return_", ret_receipt.file.name)
 
+    @patch("requests.post")
+    def test_send_return_receipt_regenerates_when_storage_file_missing(self, mock_post):
+        from django.test import override_settings
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {"messageId": "wamid.REGEN", "status": "success"}
+        mock_post.return_value = mock_response
+
+        self.rental.is_returned = True
+        self.rental.actual_return_date = timezone.now().date()
+        self.rental.save()
+
+        local_storages = {
+            "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+            "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+        }
+
+        with override_settings(STORAGES=local_storages):
+            # Simulate stale DB Receipt pointing to a missing file in storage
+            stale_receipt = Receipt.objects.create(
+                rental_request=self.rental,
+                receipt_type="return",
+                file="receipts/NonExistent_Return_Receipt.pdf",
+            )
+
+            with patch("app.whatsapp_service.get_whatsapp_config") as mock_config:
+                mock_config.return_value = {
+                    "access_token": "TEST_TOKEN_11ZA",
+                    "api_url": "https://api.11za.in/apis/template/sendTemplate",
+                    "origin_website": "https://www.itegoss.in/",
+                    "template_name": "utility_dear_284305",
+                }
+                res = send_return_receipt_whatsapp(self.rental, force=True)
+                self.assertTrue(res["success"])
+
+            stale_receipt.refresh_from_db()
+            self.assertNotEqual(stale_receipt.file.name, "receipts/NonExistent_Return_Receipt.pdf")
+            self.assertTrue(stale_receipt.file.storage.exists(stale_receipt.file.name))
+
     @patch("app.views.send_booking_receipt_whatsapp")
     @patch("app.views.send_booking_approved_notification")
     def test_approve_order_flow_order_and_receipt_dispatch(self, mock_approved_notif, mock_receipt_wa):
@@ -481,5 +521,76 @@ class WhatsAppReceiptNotificationTests(TestCase):
         pdf_file = generate_receipt(self.rental, receipt_type="return")
         self.assertIsNotNone(pdf_file)
         self.assertTrue(pdf_file.read().startswith(b"%PDF"))
+
+    def test_receipt_templates_show_resend_button_instead_of_share(self):
+        self.client.force_login(self.customer)
+
+        booking_resp = self.client.get(reverse("view_rental", args=[self.rental.id]))
+        self.assertEqual(booking_resp.status_code, 200)
+        self.assertContains(booking_resp, "Resend")
+        self.assertContains(booking_resp, "resendReceipt()")
+        self.assertNotContains(booking_resp, "shareReceipt()")
+
+        self.rental.is_returned = True
+        self.rental.actual_return_date = timezone.now().date()
+        self.rental.save()
+
+        return_resp = self.client.get(reverse("return_receipt", args=[self.rental.order_id]))
+        self.assertEqual(return_resp.status_code, 200)
+        self.assertContains(return_resp, "Resend")
+        self.assertContains(return_resp, "resendReceipt()")
+        self.assertNotContains(return_resp, "shareReceipt()")
+
+    @patch("app.views.send_return_receipt_whatsapp")
+    def test_resend_return_receipt_whatsapp_endpoint(self, mock_send_return):
+        mock_send_return.return_value = {"success": True, "message_id": "wamid.RESEND_RET"}
+        self.rental.is_returned = True
+        self.rental.actual_return_date = timezone.now().date()
+        self.rental.save()
+
+        self.client.force_login(self.customer)
+        url = reverse("resend_receipt_whatsapp", args=[self.rental.order_id])
+
+        # GET not allowed
+        get_resp = self.client.get(url)
+        self.assertEqual(get_resp.status_code, 405)
+
+        # POST resends return receipt with force=True
+        post_resp = self.client.post(
+            url,
+            data='{"receipt_type": "return"}',
+            content_type="application/json",
+        )
+        self.assertEqual(post_resp.status_code, 200)
+        self.assertTrue(post_resp.json()["success"])
+        mock_send_return.assert_called_once_with(self.rental, force=True, media_base_url=None)
+
+    @patch("app.views.send_booking_receipt_whatsapp")
+    def test_resend_booking_receipt_whatsapp_endpoint_permissions(self, mock_send_booking):
+        mock_send_booking.return_value = {"success": True, "message_id": "wamid.RESEND_BOOK"}
+        other_user = User.objects.create_user(username="other_user", password="password123")
+        url = reverse("resend_receipt_whatsapp", args=[self.rental.order_id])
+
+        # Unrelated user cannot resend another customer's receipt
+        self.client.force_login(other_user)
+        unauth_resp = self.client.post(
+            url,
+            data='{"receipt_type": "booking"}',
+            content_type="application/json",
+        )
+        self.assertEqual(unauth_resp.status_code, 404)
+        mock_send_booking.assert_not_called()
+
+        # Admin can resend receipt
+        self.client.force_login(self.admin_user)
+        admin_resp = self.client.post(
+            url,
+            data='{"receipt_type": "booking"}',
+            content_type="application/json",
+        )
+        self.assertEqual(admin_resp.status_code, 200)
+        self.assertTrue(admin_resp.json()["success"])
+        mock_send_booking.assert_called_once_with(self.rental, force=True, media_base_url=None)
+
 
 

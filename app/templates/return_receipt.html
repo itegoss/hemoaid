@@ -613,14 +613,16 @@
 
 <!-- Bottom Action Buttons -->
 <div class="receipt-screen-wrap" style="margin-top:20px; margin-bottom:40px;">
-  <div class="receipt-action-bar" style="justify-content:center;">
+  <div class="receipt-action-bar" style="justify-content:center; flex-direction:column; align-items:center;">
     <div class="ra-btns">
       <button class="ra-btn ra-btn-red" onclick="downloadPDF()"><i class="fas fa-download"></i> Download PDF</button>
       <button class="ra-btn ra-btn-dark" onclick="window.print()"><i class="fas fa-print"></i> Print</button>
-      <button class="ra-btn ra-btn-green" onclick="shareReceipt()"><i class="fas fa-share-alt"></i> Share</button>
+      <button type="button" class="ra-btn ra-btn-green" id="resendReceiptBtn" onclick="resendReceipt()"><i class="fab fa-whatsapp"></i> Resend</button>
       <button class="ra-btn ra-btn-grey" onclick="window.location.href='{% url 'bookingsammry' %}'"><i
           class="fas fa-arrow-left"></i> Back</button>
     </div>
+    <div id="resendStatusMsg" role="status" aria-live="polite"
+      style="display:none; margin-top:10px; padding:8px 16px; border-radius:999px; font-size:0.85rem; font-weight:600; text-align:center;"></div>
   </div>
 </div>
 
@@ -656,25 +658,56 @@
     });
   }
 
-  function shareReceipt() {
-    const title = "Return Receipt — Order #{{ rental.order_id }}";
-    const text = "Return Receipt for Order #{{ rental.order_id }} - Sick Bed Services";
-    const url = window.location.href;
+  function getCsrfTokenForResend() {
+    const match = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : "{{ csrf_token }}";
+  }
 
-    if (navigator.share) {
-      navigator.share({
-        title: title,
-        text: text,
-        url: url
-      }).catch(err => console.log('Share dismissed:', err));
-    } else if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(() => {
-        alert("Receipt link copied to clipboard!");
-      }).catch(() => {
-        window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text + " " + url)}`, '_blank');
+  function showResendStatus(message, isSuccess) {
+    const statusEl = document.getElementById("resendStatusMsg");
+    if (!statusEl) return;
+    statusEl.textContent = message;
+    statusEl.style.display = "inline-block";
+    statusEl.style.background = isSuccess ? "#dcfce7" : "#fee2e2";
+    statusEl.style.color = isSuccess ? "#166534" : "#991b1b";
+    statusEl.style.border = isSuccess ? "1px solid #86efac" : "1px solid #fca5a5";
+  }
+
+  async function resendReceipt() {
+    const btn = document.getElementById("resendReceiptBtn");
+    const url = "{% if rental.order_id %}{% url 'resend_receipt_whatsapp' rental.order_id %}{% endif %}";
+    if (!url || !btn) return;
+
+    const originalHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.style.opacity = "0.7";
+    btn.style.cursor = "not-allowed";
+    btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending...';
+
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRFToken": getCsrfTokenForResend(),
+          "X-Requested-With": "XMLHttpRequest"
+        },
+        body: JSON.stringify({ receipt_type: "return" })
       });
-    } else {
-      window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(text + " " + url)}`, '_blank');
+      const data = await response.json();
+      if (response.ok && data.success) {
+        showResendStatus(data.message || "Return receipt resent on WhatsApp!", true);
+      } else {
+        showResendStatus(data.error || "Failed to resend receipt on WhatsApp.", false);
+      }
+    } catch (err) {
+      showResendStatus("Network error while resending receipt on WhatsApp.", false);
+    } finally {
+      btn.disabled = false;
+      btn.style.opacity = "";
+      btn.style.cursor = "";
+      btn.innerHTML = originalHtml;
     }
   }
 </script>

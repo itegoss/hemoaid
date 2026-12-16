@@ -197,6 +197,10 @@ def get_whatsapp_config():
             or os.environ.get("WHATSAPP_ORIGIN_WEBSITE")
             or "https://www.itegoss.in/"
         ),
+        "media_base_url": (
+            getattr(settings, "WHATSAPP_MEDIA_BASE_URL", None)
+            or os.environ.get("WHATSAPP_MEDIA_BASE_URL")
+        ),
         "template_name": (
             getattr(settings, "WHATSAPP_TEMPLATE_NAME", None)
             or os.environ.get("WHATSAPP_TEMPLATE_NAME")
@@ -1262,7 +1266,7 @@ def send_whatsapp_document(
             )
             return {
                 "success": False,
-                "error": f"11za API error {response.status_code}: {response.text}",
+                "error": f"11za API error {response.status_code}: {response.text} (myfile: {document_url})",
             }
 
         except requests.RequestException as ex:
@@ -1274,99 +1278,126 @@ def send_whatsapp_document(
         return {"success": False, "error": str(e)}
 
 
-def send_booking_receipt_whatsapp(rental_or_order=None, customer_name=None, order_id=None, phone_number=None, user=None, force=False):
+def _send_receipt_whatsapp(
+    receipt_type,
+    rental_or_order=None,
+    customer_name=None,
+    order_id=None,
+    phone_number=None,
+    user=None,
+    force=False,
+    media_base_url=None,
+):
+    """
+    Shared helper to generate/reuse a booking or return receipt PDF and send it on WhatsApp.
+    """
+    name, oid, phone, usr = _resolve_order_details(
+        rental_or_order, customer_name, order_id, phone_number, user
+    )
+    if not oid or oid == "N/A":
+        return {"success": False, "error": "Invalid order ID"}
+
+    from .models import History, Receipt
+    from .utils import generate_receipt, receipt_filename
+
+    if isinstance(rental_or_order, History):
+        order = rental_or_order
+    else:
+        order = History.objects.filter(order_id=oid).first()
+
+    if not order:
+        return {"success": False, "error": f"Order {oid} not found"}
+
+    receipt_obj = (
+        order.receipts.filter(receipt_type=receipt_type).order_by("-created_at").first()
+        or Receipt.objects.filter(rental_request__order_id=oid, receipt_type=receipt_type).order_by("-created_at").first()
+    )
+    needs_generate = not receipt_obj or not receipt_obj.file
+    if not needs_generate:
+        try:
+            if not receipt_obj.file.storage.exists(receipt_obj.file.name):
+                logger.warning(
+                    f"[whatsapp receipt] Existing receipt file missing in storage ({receipt_obj.file.name}); regenerating."
+                )
+                needs_generate = True
+        except Exception as exists_err:
+            logger.warning(
+                f"[whatsapp receipt] Could not verify receipt file existence ({receipt_obj.file.name}): {exists_err}"
+            )
+
+    if needs_generate:
+        content_file = generate_receipt(order, receipt_type=receipt_type)
+        if not receipt_obj:
+            receipt_obj = Receipt.objects.create(rental_request=order, receipt_type=receipt_type)
+        receipt_obj.file.save(receipt_filename(order, receipt_type=receipt_type), content_file)
+        receipt_obj.save()
+
+    config = get_whatsapp_config()
+    base_url = (
+        media_base_url
+        or config.get("media_base_url")
+        or config.get("origin_website")
+        or "https://www.itegoss.in/"
+    )
+    raw_url = receipt_obj.file.url if receipt_obj.file else ""
+    if raw_url.startswith(("http://", "https://")):
+        file_url = raw_url
+    elif raw_url:
+        file_url = f"{base_url.rstrip('/')}{raw_url}"
+    else:
+        file_url = ""
+
+    is_return = receipt_type == "return"
+    default_filename = f"Return_Receipt_{oid}.pdf" if is_return else f"Booking_Receipt_{oid}.pdf"
+    filename = os.path.basename(receipt_obj.file.name) if receipt_obj.file else default_filename
+    label = "Return Receipt" if is_return else "Booking Receipt"
+    status_label = "Returned" if is_return else "Approved"
+    caption_type = "return receipt" if is_return else "booking receipt"
+    event_key = f"{receipt_type}_receipt:{oid}"
+
+    return send_whatsapp_document(
+        phone_number=phone,
+        document_url=file_url,
+        filename=filename,
+        caption=f"Dear {name}, here is your {caption_type} for order {oid}.",
+        event_key=event_key,
+        user=usr,
+        force=force,
+        variables=[name, oid, label, status_label, "HEMOAID"],
+    )
+
+
+def send_booking_receipt_whatsapp(rental_or_order=None, customer_name=None, order_id=None, phone_number=None, user=None, force=False, media_base_url=None):
     """
     Sends the generated booking receipt PDF to the customer on WhatsApp.
     Reuses existing generated Receipt from database or generates one with generate_receipt.
     """
-    name, oid, phone, usr = _resolve_order_details(
-        rental_or_order, customer_name, order_id, phone_number, user
-    )
-    if not oid or oid == "N/A":
-        return {"success": False, "error": "Invalid order ID"}
-
-    from .models import History, Receipt
-    from .utils import generate_receipt, receipt_filename
-
-    order = None
-    if isinstance(rental_or_order, History):
-        order = rental_or_order
-    else:
-        order = History.objects.filter(order_id=oid).first()
-
-    if not order:
-        return {"success": False, "error": f"Order {oid} not found"}
-
-    receipt_obj = order.receipts.filter(receipt_type="booking").order_by("-created_at").first()
-    if not receipt_obj:
-        content_file = generate_receipt(order, receipt_type="booking")
-        receipt_obj = Receipt.objects.create(rental_request=order, receipt_type="booking")
-        receipt_obj.file.save(receipt_filename(order, receipt_type="booking"), content_file)
-        receipt_obj.save()
-
-    config = get_whatsapp_config()
-    origin_website = config.get("origin_website") or "https://www.itegoss.in/"
-    file_url = f"{origin_website.rstrip('/')}{receipt_obj.file.url}" if receipt_obj.file else ""
-    filename = os.path.basename(receipt_obj.file.name) if receipt_obj.file else f"Booking_Receipt_{oid}.pdf"
-
-    event_key = f"booking_receipt:{oid}"
-    return send_whatsapp_document(
-        phone_number=phone,
-        document_url=file_url,
-        filename=filename,
-        caption=f"Dear {name}, here is your booking receipt for order {oid}.",
-        event_key=event_key,
-        user=usr,
+    return _send_receipt_whatsapp(
+        "booking",
+        rental_or_order=rental_or_order,
+        customer_name=customer_name,
+        order_id=order_id,
+        phone_number=phone_number,
+        user=user,
         force=force,
-        variables=[name, oid, "Booking Receipt", "Approved", "HEMOAID"],
+        media_base_url=media_base_url,
     )
 
 
-def send_return_receipt_whatsapp(rental_or_order=None, customer_name=None, order_id=None, phone_number=None, user=None, force=False):
+def send_return_receipt_whatsapp(rental_or_order=None, customer_name=None, order_id=None, phone_number=None, user=None, force=False, media_base_url=None):
     """
     Sends the generated return receipt PDF to the customer on WhatsApp.
     Reuses existing generated return Receipt from database or generates one with generate_receipt.
     """
-    name, oid, phone, usr = _resolve_order_details(
-        rental_or_order, customer_name, order_id, phone_number, user
-    )
-    if not oid or oid == "N/A":
-        return {"success": False, "error": "Invalid order ID"}
-
-    from .models import History, Receipt
-    from .utils import generate_receipt, receipt_filename
-
-    order = None
-    if isinstance(rental_or_order, History):
-        order = rental_or_order
-    else:
-        order = History.objects.filter(order_id=oid).first()
-
-    if not order:
-        return {"success": False, "error": f"Order {oid} not found"}
-
-    receipt_obj = order.receipts.filter(receipt_type="return").order_by("-created_at").first()
-    if not receipt_obj:
-        content_file = generate_receipt(order, receipt_type="return")
-        receipt_obj = Receipt.objects.create(rental_request=order, receipt_type="return")
-        receipt_obj.file.save(receipt_filename(order, receipt_type="return"), content_file)
-        receipt_obj.save()
-
-    config = get_whatsapp_config()
-    origin_website = config.get("origin_website") or "https://www.itegoss.in/"
-    file_url = f"{origin_website.rstrip('/')}{receipt_obj.file.url}" if receipt_obj.file else ""
-    filename = os.path.basename(receipt_obj.file.name) if receipt_obj.file else f"Return_Receipt_{oid}.pdf"
-
-    event_key = f"return_receipt:{oid}"
-    return send_whatsapp_document(
-        phone_number=phone,
-        document_url=file_url,
-        filename=filename,
-        caption=f"Dear {name}, here is your return receipt for order {oid}.",
-        event_key=event_key,
-        user=usr,
+    return _send_receipt_whatsapp(
+        "return",
+        rental_or_order=rental_or_order,
+        customer_name=customer_name,
+        order_id=order_id,
+        phone_number=phone_number,
+        user=user,
         force=force,
-        variables=[name, oid, "Return Receipt", "Returned", "HEMOAID"],
+        media_base_url=media_base_url,
     )
 
 

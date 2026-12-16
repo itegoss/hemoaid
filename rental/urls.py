@@ -43,7 +43,6 @@ urlpatterns = [
         service_worker,
         name="service_worker",
     ),
-
     # App URLs
     path('', include('app.urls')),
 
