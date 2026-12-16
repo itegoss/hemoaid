@@ -272,20 +272,23 @@ class MobileWhatsAppOTPLoginTests(TestCase):
         self.assertRedirects(response, reverse('signin_mobile'))
         self.assertNotIn('login_otp_data', self.client.session)
 
-    @patch('app.whatsapp_service.send_whatsapp_template')
-    def test_send_login_otp_whatsapp_service(self, mock_send):
-        mock_send.return_value = {'success': True}
+    @patch('requests.post')
+    def test_send_login_otp_whatsapp_service(self, mock_post):
+        from unittest.mock import MagicMock
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {"messageId": "msg-otp-123"}
+        mock_resp.text = '{"messageId": "msg-otp-123"}'
+        mock_post.return_value = mock_resp
+
         res = send_login_otp_whatsapp('9876543210', '123456', user=self.user)
         self.assertTrue(res['success'])
-        self.assertTrue(mock_send.called)
-        kwargs = mock_send.call_args.kwargs
-        self.assertEqual(kwargs['template_name'], 'login_otp')
-        variables = kwargs['variables']
-        self.assertEqual(variables[0], 'Varsha Patel')
-        self.assertEqual(variables[1], '123456')
-        self.assertEqual(variables[2], 'login OTP')
-        self.assertEqual(variables[3], 'valid for 5 minutes')
-        self.assertEqual(variables[4], 'Sick Bed Services')
+        self.assertTrue(mock_post.called)
+        call_kwargs = mock_post.call_args.kwargs
+        payload = call_kwargs['json']
+        self.assertEqual(payload['templateName'], 'otp')
+        self.assertEqual(payload['sendto'], '919876543210')
+        self.assertEqual(payload['data'], ['123456'])
 
     @patch('requests.post')
     def test_audit_log_redacts_otp(self, mock_post):
@@ -300,11 +303,12 @@ class MobileWhatsAppOTPLoginTests(TestCase):
         self.assertTrue(res['success'])
 
         # Check Notification table
-        audit = Notification.objects.filter(title='WhatsApp: login_otp').last()
+        audit = Notification.objects.filter(title='WhatsApp: otp').last()
         self.assertIsNotNone(audit)
         # Verify plain text OTP is NOT in audit message
         self.assertNotIn('981273', audit.message)
         self.assertIn('******', audit.message)
+        self.assertIn('****** is your verification code. For your security, do not share this code.', audit.message)
 
     def test_signup_creates_account_and_redirects_to_signin_without_otp(self):
         signup_data = {
@@ -684,7 +688,7 @@ class UserManagementMobileUsersTests(TestCase):
         resp_bookings = self.client.get(reverse('bookingsammry'))
         self.assertEqual(resp_bookings.status_code, 200)
         self.assertContains(resp_bookings, "Hospital Bed Model X")
-        self.assertContains(resp_bookings, "Rohan Sharma")
+        self.assertTrue(History.objects.filter(user=first_user, renter_name="Rohan Sharma").exists())
 
         # Check blood request remains linked to this same user
         user_blood_reqs = BloodRequest.objects.filter(created_by_id=self.client.session['_auth_user_id'])

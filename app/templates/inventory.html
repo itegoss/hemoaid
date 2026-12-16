@@ -237,8 +237,7 @@
         <span class="page-btn active" aria-current="page">{{ num }}</span>
         {% else %}
         <a class="page-btn" aria-label="Page {{ num }}"
-          href="?{% for key, value in request.GET.items %}{% if key != 'page' %}{{ key }}={{ value|urlencode }}&{% endif %}{% endfor %}page={{ num }}">{{
-          num }}</a>
+          href="?{% for key, value in request.GET.items %}{% if key != 'page' %}{{ key }}={{ value|urlencode }}&{% endif %}{% endfor %}page={{ num }}">{{ num }}</a>
         {% endif %}
         {% endfor %}
 
